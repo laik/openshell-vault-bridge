@@ -1,0 +1,25 @@
+# The shape the config tests start from. Only paths and identifiers; no secrets.
+vault:
+  address: https://vault.example.internal:8200
+  api_path_prefix: lob
+  auth:
+    method: kubernetes
+    mount: kubernetes
+    role: openshell-gateway
+  allowed_prefixes:
+    - mount: secret
+      prefix: "tenant-a/"
+server:
+  socket_path: /run/openshell/credential-bridge.sock
+  log_level: info
+cache:
+  ttl: 60
+  max_entries: 256
+storage:
+  backend: sqlite
+  allow_managed: false
+  sqlite:
+    path: /data/credentials.db
+  encryption:
+    kek_file: /etc/openshell/kek
+    kek_id: prod-2026
