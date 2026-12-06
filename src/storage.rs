@@ -13,8 +13,11 @@ use crate::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("credential storage unavailable")]
-    Unavailable,
+    /// The database could not be opened, its schema is foreign, or a query failed.
+    /// `cause` names the SQLite failure for the operator log and never crosses the
+    /// gRPC boundary.
+    #[error("credential storage unavailable: {cause}")]
+    Unavailable { cause: String },
     #[error("credential object not found")]
     NotFound,
     #[error("credential object already exists")]
@@ -23,12 +26,34 @@ pub enum StoreError {
     Conflict,
 }
 
+impl StoreError {
+    fn unavailable(error: rusqlite::Error) -> Self {
+        Self::Unavailable {
+            cause: error.to_string(),
+        }
+    }
+}
+
+impl StoreError {
+    /// Public message, independent of any database detail.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Unavailable { .. } => "credential storage unavailable",
+            Self::NotFound => "credential handle not found",
+            Self::AlreadyExists => "credential handle already exists",
+            Self::Conflict => "credential changed concurrently",
+        }
+    }
+}
+
 impl From<StoreError> for Error {
     fn from(error: StoreError) -> Self {
+        // The operator sees the category; the reason goes to the log.
+        tracing::debug!(%error, "credential storage failure");
         match error {
             StoreError::NotFound => Error::StorageNotFound,
             StoreError::Conflict => Error::Conflict,
-            StoreError::Unavailable | StoreError::AlreadyExists => Error::StorageUnavailable,
+            StoreError::Unavailable { .. } | StoreError::AlreadyExists => Error::StorageUnavailable,
         }
     }
 }
@@ -42,7 +67,7 @@ impl From<CodecError> for Error {
 
 const SCHEMA_VERSION: i64 = 1;
 
-const CREATE_OBJECTS: &str = "CREATE TABLE credential_objects (
+const CREATE_OBJECTS: &str = "CREATE TABLE IF NOT EXISTS credential_objects (
         object_type TEXT NOT NULL,
         id TEXT NOT NULL,
         name TEXT NOT NULL,
@@ -59,7 +84,7 @@ const CREATE_OBJECTS: &str = "CREATE TABLE credential_objects (
         PRIMARY KEY (object_type, id)
     )";
 
-const CREATE_METADATA: &str = "CREATE TABLE bridge_metadata (
+const CREATE_METADATA: &str = "CREATE TABLE IF NOT EXISTS bridge_metadata (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         schema_version INTEGER NOT NULL,
         key_verifier BLOB NOT NULL
@@ -76,53 +101,73 @@ impl Store {
     /// refused, so a key rotation cannot silently read the old records.
     pub async fn open(path: &Path, codec: &Codec, initialize: bool) -> Result<Self, StoreError> {
         let path = path.to_path_buf();
+        // Stored as hex text: the verifier is a fingerprint, not a secret.
         let verifier = codec.tag_hex("storage-key-check", &[codec.key_id()]);
-        tokio::task::spawn_blocking(move || {
-            Self::open_blocking(&path, verifier.as_bytes(), initialize)
-        })
-        .await
-        .map_err(|_| StoreError::Unavailable)?
+        let opened =
+            tokio::task::spawn_blocking(move || Self::open_blocking(&path, &verifier, initialize))
+                .await;
+        match opened {
+            Ok(result) => result,
+            // A panicking worker is a bug, not a storage state.
+            Err(error) => Err(StoreError::Unavailable {
+                cause: error.to_string(),
+            }),
+        }
     }
 
-    fn open_blocking(path: &Path, verifier: &[u8], initialize: bool) -> Result<Store, StoreError> {
+    fn open_blocking(path: &Path, verifier: &str, initialize: bool) -> Result<Store, StoreError> {
         // Only an explicit create refuses an existing database. Opening one is the
         // normal start, and the verifier below is what rejects a foreign key.
         if initialize && path.exists() {
-            return Err(StoreError::Unavailable);
+            return Err(StoreError::Unavailable {
+                cause: "the database already exists".into(),
+            });
         }
-        let connection = rusqlite::Connection::open(path).map_err(|_| StoreError::Unavailable)?;
+        let connection = rusqlite::Connection::open(path).map_err(StoreError::unavailable)?;
         // WAL keeps a reader from blocking the writer, which matters because
         // every resolution can read while a store writes.
         connection
             .query_row("PRAGMA journal_mode = WAL", [], |row| {
                 row.get::<_, String>(0)
             })
-            .map_err(|_| StoreError::Unavailable)?;
+            .map_err(StoreError::unavailable)?;
         connection
             .execute_batch(&format!("{CREATE_OBJECTS}; {CREATE_METADATA};"))
-            .map_err(|_| StoreError::Unavailable)?;
+            .map_err(StoreError::unavailable)?;
 
-        let stored: Option<(i64, Vec<u8>)> = connection
-            .query_row(
-                "SELECT schema_version, key_verifier FROM bridge_metadata WHERE singleton = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .ok();
+        // A row that cannot be read is treated as absent, so a foreign database
+        // fails the verifier comparison below rather than this query.
+        let stored: Option<(i64, Vec<u8>)> = match connection.query_row(
+            "SELECT schema_version, key_verifier FROM bridge_metadata WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ) {
+            Ok(row) => Some(row),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(error) => return Err(StoreError::unavailable(error)),
+        };
         match stored {
             Some((SCHEMA_VERSION, existing))
                 if existing.len() == verifier.len()
-                    && bool::from(subtle::ConstantTimeEq::ct_eq(existing.as_slice(), verifier)) => {
+                    && bool::from(subtle::ConstantTimeEq::ct_eq(
+                        existing.as_slice(),
+                        verifier.as_bytes(),
+                    )) => {}
+            Some(_) => {
+                // Not a database failure: the key behind this file is not the
+                // configured one, so its records must not be read.
+                return Err(StoreError::Unavailable {
+                    cause: "the stored key verifier does not match storage.encryption".into(),
+                });
             }
-            Some(_) => return Err(StoreError::Unavailable),
             None => {
                 connection
                     .execute(
                         "INSERT INTO bridge_metadata (singleton, schema_version, key_verifier)
                          VALUES (1, ?1, ?2)",
-                        (SCHEMA_VERSION, verifier),
+                        (SCHEMA_VERSION, verifier.as_bytes()),
                     )
-                    .map_err(|_| StoreError::Unavailable)?;
+                    .map_err(StoreError::unavailable)?;
             }
         }
         Ok(Self {
@@ -184,7 +229,9 @@ impl Store {
                     .map_err(|error| match error_code(&error) {
                         Some(rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
                         | Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) => StoreError::AlreadyExists,
-                        _ => StoreError::Unavailable,
+                        _ => StoreError::Unavailable {
+                            cause: "constraint violation".into(),
+                        },
                     })?;
             }
             Condition::AtVersion(version) => {
@@ -202,7 +249,7 @@ impl Store {
                             Box::new(payload.to_vec()) as Box<dyn rusqlite::ToSql>,
                         ])),
                     )
-                    .map_err(|_| StoreError::Unavailable)?;
+                    .map_err(StoreError::unavailable)?;
                 if changed != 1 {
                     return Err(StoreError::Conflict);
                 }
@@ -221,7 +268,7 @@ impl Store {
                  AND resource_version = ?3",
                 (key.kind.object_type(), key.id.as_str(), expected as i64),
             )
-            .map_err(|_| StoreError::Unavailable)?;
+            .map_err(StoreError::unavailable)?;
         if changed == 1 {
             return Ok(());
         }
@@ -256,7 +303,7 @@ fn params(key: &Key, owner: &Owner) -> Vec<Box<dyn rusqlite::ToSql>> {
 fn map_query(error: rusqlite::Error) -> StoreError {
     match error {
         rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
-        _ => StoreError::Unavailable,
+        other => StoreError::unavailable(other),
     }
 }
 
@@ -344,12 +391,14 @@ mod tests {
         let other = Codec::new([2u8; 32], None).unwrap();
         assert!(matches!(
             Store::open(&path, &other, true).await,
-            Err(StoreError::Unavailable)
+            Err(StoreError::Unavailable { .. })
         ));
-        // And an existing database is not silently reinitialized.
+        // Opening the same database again with the same key succeeds.
+        Store::open(&path, &first, false).await.unwrap();
+        // And an explicit re-init refuses a database that already exists.
         assert!(matches!(
-            Store::open(&path, &first, false).await,
-            Err(StoreError::Unavailable)
+            Store::open(&path, &first, true).await,
+            Err(StoreError::Unavailable { .. })
         ));
         std::fs::remove_file(&path).ok();
     }

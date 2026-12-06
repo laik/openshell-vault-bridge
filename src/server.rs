@@ -19,7 +19,7 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Connect to the bridge over its own socket, for the readiness probe.
 #[cfg(unix)]
-async fn channel(path: &Path) -> anyhow::Result<tonic::transport::Channel> {
+pub async fn channel(path: &Path) -> anyhow::Result<tonic::transport::Channel> {
     use hyper_util::rt::TokioIo;
     use tokio::net::UnixStream;
     use tower::service_fn;

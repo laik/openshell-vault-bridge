@@ -7,6 +7,14 @@ description = "External OpenShell credential driver: read-only Vault KV v2 refer
 license = "Apache-2.0"
 repository = "https://github.com/laik/openshell-vault-bridge"
 
+[lib]
+name = "openshell_vault_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openshell-vault-bridge"
+path = "src/main.rs"
+
 [dependencies]
 aes-gcm = "0.10"
 anyhow = "1"
@@ -37,6 +45,10 @@ tonic-prost = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-stream = { version = "0.1", features = ["net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

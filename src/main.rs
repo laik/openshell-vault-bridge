@@ -1,39 +1,12 @@
-//! `openshell-vault-bridge` — an external OpenShell credential driver.
-
-mod backend;
-mod config;
-mod crypto;
-mod driver;
-mod reference;
-mod resolver;
-mod server;
-mod storage;
-mod vault;
-
-pub mod generated {
-    pub mod credentials {
-        pub mod v1 {
-            tonic::include_proto!("openshell.credentials.v1");
-        }
-    }
-    pub mod datamodel {
-        pub mod v1 {
-            tonic::include_proto!("openshell.datamodel.v1");
-        }
-    }
-    pub mod extension {
-        pub mod v1 {
-            tonic::include_proto!("openshell.extension.v1");
-        }
-    }
-}
+//! The `openshell-vault-bridge` binary: a thin CLI over the library.
 
 use std::{path::PathBuf, sync::Arc};
 
 use clap::{Parser, Subcommand};
-use config::Config;
-
-use crate::{crypto::Codec, driver::Service, resolver::Resolver, storage::Store, vault::Vault};
+use openshell_vault_bridge::{
+    config::Config, crypto::Codec, driver, driver::Service, resolver::Resolver, server,
+    storage::Store, vault::Vault,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = driver::NAME, version = driver::VERSION, about = "OpenShell credential driver backed by Vault")]

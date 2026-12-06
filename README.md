@@ -162,6 +162,10 @@ openshell-vault-bridge generate-key --out /etc/openshell/kek
 The command refuses to overwrite an existing file. A key file that is not
 exactly 32 bytes fails closed rather than being trimmed or decoded.
 
+`--init-storage` creates or verifies the schema and exits. It refuses a database
+that already exists, so it is a first-run step, not a re-initialize: point it at
+a fresh path the first time, then start the bridge normally.
+
 `kek_id` names the key inside every envelope and in a storage verifier row. A
 database written under one key identifier refuses to open under another, so a
 key rotation cannot silently read old records. Back up the database and the key
@@ -192,6 +196,8 @@ together; losing either makes managed credentials unrecoverable.
 
 | Path | Purpose |
 |------|---------|
+| `src/lib.rs` | Module tree and the vendored protobuf contracts |
+| `src/main.rs` | The CLI |
 | `src/backend.rs` | Error categories and their gRPC mapping |
 | `src/config.rs` | YAML config, defaults, and validation |
 | `src/crypto.rs` | Envelope encryption and handle tags |
@@ -212,9 +218,11 @@ cargo clippy --all-targets
 
 The tests cover reference parsing and scoping, envelope round-trips and owner
 binding, storage compare-and-swap, capability negotiation, identity validation,
-config validation, and Vault token classification. There is no Vault in the test
-suite; the read path is exercised against the reference parser and the error
-taxonomy.
+config validation, and Vault token classification. `tests/rpc.rs` drives the real
+gRPC surface over a Unix socket: it stores a credential, replays the handle from
+another workspace to prove the denial, resolves it, and deletes it twice. There
+is no Vault in the test suite; the read path is exercised against the reference
+parser and the error taxonomy.
 
 ## Limitations
 

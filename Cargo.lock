@@ -1124,6 +1124,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "subtle",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-stream",
