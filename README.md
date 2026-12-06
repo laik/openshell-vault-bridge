@@ -11,7 +11,7 @@ protocol to any process that will answer on a socket, so pointing
 
 ## What it does
 
-- **Vault references.** A secret whose value starts with `hcv:` is stored as a
+- **Vault references.** A secret whose value starts with `vault://` is stored as a
   *reference* — where the value lives — and read live from Vault on every
   resolution. Rotate the value in Vault and the next resolution sees it; nothing
   in OpenShell has to be updated.
@@ -28,13 +28,18 @@ protocol to any process that will answer on a socket, so pointing
 ## Reference format
 
 ```
-hcv:<mount>/data/<logical-path>#<key>
+vault://<mount>/data/<logical-path>#<key>
 ```
 
-`hcv:secret/data/tenant-a/db#password` reads the `password` field of
+`vault://secret/data/tenant-a/db#password` reads the `password` field of
 `tenant-a/db` from the `secret` KV v2 mount. The first `/data/` separates the
 mount from the logical path, so a multi-segment mount is fine:
-`hcv:lob/teams/secret/data/a/b#token` has mount `lob/teams/secret`.
+`vault://lob/teams/secret/data/a/b#token` has mount `lob/teams/secret`.
+
+This is OpenShell's own reference scheme: the gateway treats a secret value as a
+reference only when it carries this prefix, and that prefix match is what routes
+the value to a credential driver. A different scheme would be stored verbatim and
+never reach the bridge.
 
 Segments may contain `[A-Za-z0-9_.-]`. `.` and `..` are rejected, as is anything
 that would let a reference carry a query or fragment.
@@ -67,7 +72,7 @@ socket_path = "/run/openshell/credential-bridge.sock"
 Then create a secret whose value is the reference:
 
 ```shell
-export REF='hcv:secret/data/tenant-a/db#password'
+export REF='vault://secret/data/tenant-a/db#password'
 openshell secret create tenant-a-db --value-env "$REF"
 ```
 
@@ -202,7 +207,7 @@ together; losing either makes managed credentials unrecoverable.
 | `src/config.rs` | YAML config, defaults, and validation |
 | `src/crypto.rs` | Envelope encryption and handle tags |
 | `src/storage.rs` | Encrypted SQLite record store |
-| `src/reference.rs` | `hcv:` parsing and scope checks |
+| `src/reference.rs` | `vault://` parsing and scope checks |
 | `src/resolver.rs` | Bounded, per-path read cache |
 | `src/vault.rs` | Vault auth lifecycle and KV reads |
 | `src/driver.rs` | The `CredentialDriver` RPC implementation |

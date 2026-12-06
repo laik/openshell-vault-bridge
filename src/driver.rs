@@ -1,6 +1,7 @@
 //! The OpenShell credential-driver RPC implementation.
 //!
-//! A value that looks like `hcv:` is stored as a reference and read live from
+//! A value carrying OpenShell's `vault://` scheme is stored as a reference and
+//! read live from
 //! Vault on every resolution. Every other value is an ordinary managed secret,
 //! encrypted at rest, and only stored at all when the operator enabled managed
 //! storage.
@@ -188,16 +189,18 @@ impl CredentialDriver for Service {
             return Err(invalid("invalid object_id"));
         }
 
-        // A reference stores where the value lives, not the value.
-        let (kind, stored) = match request.value.strip_prefix("hcv:") {
-            Some(value) => (Kind::Reference, Some(self.authorized(value)?)),
-            None if self.allow_managed && !request.value.is_empty() => (Kind::Managed, None),
-            None if !self.allow_managed => {
-                return Err(tonic::Status::permission_denied(
-                    "managed credential storage is disabled",
-                ));
-            }
-            None => return Err(invalid("credential value is required")),
+        // A reference stores where the value lives, not the value. The scheme
+        // stays on: `parse` is what recognises it.
+        let (kind, stored) = if request.value.starts_with(reference::SCHEME) {
+            (Kind::Reference, Some(self.authorized(&request.value)?))
+        } else if request.value.is_empty() {
+            (Kind::Managed, None)
+        } else if !self.allow_managed {
+            return Err(tonic::Status::permission_denied(
+                "managed credential storage is disabled",
+            ));
+        } else {
+            (Kind::Managed, None)
         };
 
         let key = match request.existing_handle {
@@ -442,17 +445,23 @@ impl Service {
                 .map_err(Into::into);
         }
 
-        let stored: Stored =
-            serde_json::from_slice(&record.payload).map_err(|_| Error::InvalidData)?;
+        let stored: Stored = serde_json::from_slice(&record.payload)
+            .map_err(|error| self.log_invalid("stored reference is not JSON", &error.to_string()))?;
         if stored.version != 1 || stored.id != record.key.id {
-            return Err(Error::InvalidData);
+            return Err(self.log_invalid(
+                "stored reference version or id mismatch",
+                &format!("version={} id_matches={}", stored.version, stored.id == record.key.id),
+            ));
         }
         let expected = self.reference_tag(&record.key, &record.owner, &stored);
         let actual = URL_SAFE_NO_PAD
             .decode(&stored.tag)
-            .map_err(|_| Error::InvalidData)?;
+            .map_err(|error| self.log_invalid("stored tag is not base64", &error.to_string()))?;
         if actual.len() != TAG_LEN || !bool::from(actual.as_slice().ct_eq(expected.as_slice())) {
-            return Err(Error::InvalidData);
+            return Err(self.log_invalid(
+                "stored tag does not match",
+                &format!("len={} matches={}", actual.len(), actual.as_slice() == expected.as_slice()),
+            ));
         }
         reference::from_parts(&stored.mount, &stored.path, &stored.key).map(|r| r.text())
     }
@@ -476,7 +485,8 @@ impl Service {
                     tag: String::new(),
                 };
                 stored.tag = URL_SAFE_NO_PAD.encode(self.reference_tag(key, owner, &stored));
-                serde_json::to_vec(&stored).map_err(|_| Error::InvalidData)?
+                serde_json::to_vec(&stored)
+                    .map_err(|error| self.log_invalid("reference payload is not JSON", &error.to_string()))?
             }
             None => self.codec.seal(key, owner, value)?,
         };
@@ -574,6 +584,13 @@ impl Service {
                 &stored.key,
             ],
         )
+    }
+
+    /// Log why a stored record was refused. The detail goes to the operator log
+    /// only; the caller still sees the fixed category.
+    fn log_invalid(&self, what: &str, detail: &str) -> Error {
+        tracing::warn!(what, detail, "refusing a stored credential");
+        Error::InvalidData
     }
 
     fn authorized(&self, value: &str) -> Result<Reference, tonic::Status> {

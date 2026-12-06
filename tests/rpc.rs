@@ -171,3 +171,32 @@ fn peer() -> PeerMetadata {
         required_capabilities: vec!["openshell.credentials.contract".into()],
     }
 }
+
+/// A `vault://` value must be stored as a reference, not as an opaque value:
+/// the gateway routes a value to a driver only when it carries OpenShell's own
+/// reference scheme, so a different scheme never reaches this code as a
+/// reference and the secret is stored verbatim.
+#[tokio::test]
+async fn a_vault_reference_round_trips_through_the_socket() {
+    let harness = Harness::start().await;
+    let mut client = harness.client().await;
+
+    let stored = client
+        .store_credential(StoreCredentialRequest {
+            provider: "vault".into(),
+            credential_key: "DB_PASSWORD".into(),
+            value: "vault://secret/data/tenant-a/db#password".into(),
+            existing_handle: None,
+            workspace: "default".into(),
+            provider_id: "workspace-secret:tenant-a-db".into(),
+            object_id: "tenant-a-db-value".into(),
+        })
+        .await
+        .expect("store a reference")
+        .into_inner();
+
+    assert!(
+        stored.handle.as_ref().is_some_and(|h| h.handle.starts_with("hcv:v1:")),
+        "a reference must come back as a reference handle"
+    );
+}
