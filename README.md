@@ -176,6 +176,28 @@ database written under one key identifier refuses to open under another, so a
 key rotation cannot silently read old records. Back up the database and the key
 together; losing either makes managed credentials unrecoverable.
 
+### Verifying a stored reference
+
+`resolve` reads one stored reference through the same path the gateway uses —
+load the handle's record, then read the field live from Vault — without serving a
+socket. It is the only way to see a value, because `openshell secret get` never
+prints one and `RevealSecret` is off unless the gateway sets
+`enable_secret_reveal`.
+
+```shell
+openshell-vault-bridge --config /etc/credential-bridge/conf resolve \
+  --handle 'hcv:v1:6ad734583fe47a5055a757bd35bb6383.IpMtea1J...' \
+  --workspace default \
+  --provider-id c435f40e-4b68-4aa2-8e8b-83a7c3b96c2b \
+  --provider workspace-secret-c435f40e-4b68-4aa2-8e8b-83a7c3b96c2b \
+  --credential-key value \
+  --reveal
+```
+
+The owner fields come from the gateway's own record of the secret, so a wrong
+value fails closed instead of printing something. Drop `--reveal` to check the
+record and its reference without contacting Vault.
+
 ## Security boundaries
 
 - Vault reads go direct: no HTTP proxy, no redirects, TLS 1.2 minimum, platform
