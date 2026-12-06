@@ -445,12 +445,17 @@ impl Service {
                 .map_err(Into::into);
         }
 
-        let stored: Stored = serde_json::from_slice(&record.payload)
-            .map_err(|error| self.log_invalid("stored reference is not JSON", &error.to_string()))?;
+        let stored: Stored = serde_json::from_slice(&record.payload).map_err(|error| {
+            self.log_invalid("stored reference is not JSON", &error.to_string())
+        })?;
         if stored.version != 1 || stored.id != record.key.id {
             return Err(self.log_invalid(
                 "stored reference version or id mismatch",
-                &format!("version={} id_matches={}", stored.version, stored.id == record.key.id),
+                &format!(
+                    "version={} id_matches={}",
+                    stored.version,
+                    stored.id == record.key.id
+                ),
             ));
         }
         let expected = self.reference_tag(&record.key, &record.owner, &stored);
@@ -460,7 +465,11 @@ impl Service {
         if actual.len() != TAG_LEN || !bool::from(actual.as_slice().ct_eq(expected.as_slice())) {
             return Err(self.log_invalid(
                 "stored tag does not match",
-                &format!("len={} matches={}", actual.len(), actual.as_slice() == expected.as_slice()),
+                &format!(
+                    "len={} matches={}",
+                    actual.len(),
+                    actual.as_slice() == expected.as_slice()
+                ),
             ));
         }
         reference::from_parts(&stored.mount, &stored.path, &stored.key).map(|r| r.text())
@@ -485,8 +494,9 @@ impl Service {
                     tag: String::new(),
                 };
                 stored.tag = URL_SAFE_NO_PAD.encode(self.reference_tag(key, owner, &stored));
-                serde_json::to_vec(&stored)
-                    .map_err(|error| self.log_invalid("reference payload is not JSON", &error.to_string()))?
+                serde_json::to_vec(&stored).map_err(|error| {
+                    self.log_invalid("reference payload is not JSON", &error.to_string())
+                })?
             }
             None => self.codec.seal(key, owner, value)?,
         };

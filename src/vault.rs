@@ -74,6 +74,9 @@ struct ReadData {
 struct VersionMetadata {
     #[serde(default)]
     destroyed: bool,
+    /// Vault sends an empty string for a live version, not `null`, so an empty
+    /// value means live too.
+    #[serde(default)]
     deletion_time: Option<String>,
 }
 
@@ -232,9 +235,9 @@ impl Vault {
         // A destroyed or deleted version fails closed instead of serving the
         // last value Vault still returns for it.
         let live = read.data.filter(|data| {
-            data.metadata
-                .as_ref()
-                .is_none_or(|meta| !meta.destroyed && meta.deletion_time.is_none())
+            data.metadata.as_ref().is_none_or(|meta| {
+                !meta.destroyed && meta.deletion_time.as_deref().is_none_or(str::is_empty)
+            })
         });
         match live.and_then(|data| data.data) {
             Some(fields) => match fields.get(&reference.key) {
@@ -527,6 +530,37 @@ fn read_secret_file(path: &Path) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vault reports a live version with `deletion_time: ""`, not `null`. A
+    /// strictly-null check reads every live secret as deleted.
+    #[test]
+    fn a_live_version_is_not_read_as_deleted() {
+        let parse = |body: serde_json::Value| -> bool {
+            let read: ReadReply = serde_json::from_value(body).unwrap();
+            read.data
+                .filter(|data| {
+                    data.metadata.as_ref().is_none_or(|meta| {
+                        !meta.destroyed && meta.deletion_time.as_deref().is_none_or(str::is_empty)
+                    })
+                })
+                .is_some()
+        };
+        let version = |extra: serde_json::Value| {
+            let mut metadata = serde_json::json!({"deletion_time": "", "destroyed": false});
+            metadata
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::json!({ "data": { "data": { "password": "v" }, "metadata": metadata } })
+        };
+
+        assert!(parse(version(serde_json::json!({}))));
+        assert!(parse(version(serde_json::json!({"deletion_time": null}))));
+        assert!(!parse(version(serde_json::json!({"destroyed": true}))));
+        assert!(!parse(version(
+            serde_json::json!({"deletion_time": "2026-12-06T00:00:00Z"})
+        )));
+    }
 
     #[test]
     fn reference_paths_need_no_escaping() {

@@ -53,10 +53,12 @@ impl Harness {
         let key = [9u8; 32];
         std::fs::write(&config.storage.encryption.kek_file, key).unwrap();
 
-        let codec = Arc::new(
-            Codec::new(key, config.storage.encryption.kek_id.clone()).unwrap(),
+        let codec = Arc::new(Codec::new(key, config.storage.encryption.kek_id.clone()).unwrap());
+        let store = Arc::new(
+            Store::open(&config.storage.sqlite.path, &codec, true)
+                .await
+                .unwrap(),
         );
-        let store = Arc::new(Store::open(&config.storage.sqlite.path, &codec, true).await.unwrap());
         let vault = Arc::new(Vault::new(&config).unwrap());
         let resolver = Arc::new(Resolver::new(vault.clone(), &config));
         let service = Service::new(
@@ -102,7 +104,9 @@ async fn a_managed_secret_round_trips_through_the_socket() {
         .await
         .unwrap()
         .into_inner();
-    let extension = capabilities.extension.expect("the bridge declared its extension");
+    let extension = capabilities
+        .extension
+        .expect("the bridge declared its extension");
     assert_eq!(extension.implementation_name, "openshell/credential-bridge");
     assert!(
         extension
@@ -126,7 +130,10 @@ async fn a_managed_secret_round_trips_through_the_socket() {
         .unwrap()
         .into_inner();
     let handle = stored.handle.expect("a handle");
-    assert!(handle.handle.starts_with("db:v1:"), "unexpected handle {handle:?}");
+    assert!(
+        handle.handle.starts_with("db:v1:"),
+        "unexpected handle {handle:?}"
+    );
 
     let request = |workspace: &str| ResolveCredentialsRequest {
         credentials: vec![ResolveCredentialRequest {
@@ -143,7 +150,11 @@ async fn a_managed_secret_round_trips_through_the_socket() {
     let denied = client.resolve_credentials(request("workspace-b")).await;
     assert_eq!(denied.unwrap_err().code(), tonic::Code::PermissionDenied);
 
-    let resolved = client.resolve_credentials(request(workspace)).await.unwrap().into_inner();
+    let resolved = client
+        .resolve_credentials(request(workspace))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(resolved.credentials.len(), 1);
     assert_eq!(resolved.credentials[0].value, "s3cret");
 
@@ -196,7 +207,10 @@ async fn a_vault_reference_round_trips_through_the_socket() {
         .into_inner();
 
     assert!(
-        stored.handle.as_ref().is_some_and(|h| h.handle.starts_with("hcv:v1:")),
+        stored
+            .handle
+            .as_ref()
+            .is_some_and(|h| h.handle.starts_with("hcv:v1:")),
         "a reference must come back as a reference handle"
     );
 }

@@ -113,13 +113,15 @@ mod tests {
         // reaches the bridge as a reference. Pin it so a rename cannot pass
         // review quietly.
         assert_eq!(SCHEME, "vault://");
-        assert!(Reference {
-            mount: "secret".into(),
-            path: "tenant-a/db".into(),
-            key: "password".into(),
-        }
-        .text()
-        .starts_with(SCHEME));
+        assert!(
+            Reference {
+                mount: "secret".into(),
+                path: "tenant-a/db".into(),
+                key: "password".into(),
+            }
+            .text()
+            .starts_with(SCHEME)
+        );
     }
 
     #[test]

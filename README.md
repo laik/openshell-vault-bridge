@@ -225,9 +225,24 @@ The tests cover reference parsing and scoping, envelope round-trips and owner
 binding, storage compare-and-swap, capability negotiation, identity validation,
 config validation, and Vault token classification. `tests/rpc.rs` drives the real
 gRPC surface over a Unix socket: it stores a credential, replays the handle from
-another workspace to prove the denial, resolves it, and deletes it twice. There
-is no Vault in the test suite; the read path is exercised against the reference
-parser and the error taxonomy.
+another workspace to prove the denial, resolves it, and deletes it twice.
+
+`tests/live_vault.rs` is the one test that talks to a real Vault. It is
+`#[ignore]`d because it needs one, and it writes the secret it reads:
+
+```shell
+BRIDGE_E2E_VAULT_ADDRESS=https://vault:8443 \
+BRIDGE_E2E_VAULT_TOKEN=... \
+BRIDGE_E2E_VAULT_PREFIX=lob \
+BRIDGE_E2E_VAULT_CA=/etc/openshell-tls/vault-ca/ca.crt \
+cargo test --test live_vault -- --ignored
+```
+
+`BRIDGE_E2E_VAULT_CA` is optional; without it the test accepts any certificate,
+which suits a `kubectl port-forward` to a self-signed listener. It seeds the
+secret, stores the reference, resolves it, rotates the value in Vault, and
+resolves again — proving the read is live and that an enterprise `api_path_prefix`
+is honoured.
 
 ## Limitations
 
